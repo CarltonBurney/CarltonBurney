@@ -1,0 +1,141 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Tenant Health Monitor",
+    "description": "Read-only Microsoft 365 service health and incident reporting. PROPOSED CONTRACT — not verified. If you have no existing service, the Microsoft Graph serviceAnnouncement endpoints cover most of this natively; see docs/deployment.md.",
+    "version": "1.0.0"
+  },
+  "host": "tenant-monitor.contoso.com",
+  "basePath": "/api/v1",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "produces": ["application/json"],
+  "securityDefinitions": {
+    "oauth2": {
+      "type": "oauth2",
+      "flow": "application",
+      "tokenUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      "scopes": {
+        "ServiceHealth.Read.All": "Read service health and incident data"
+      },
+      "description": "Client credentials with ServiceHealth.Read.All only. Do not grant write scopes to this registration."
+    }
+  },
+  "security": [{ "oauth2": ["ServiceHealth.Read.All"] }],
+  "paths": {
+    "/serviceHealth": {
+      "get": {
+        "operationId": "getServiceHealth",
+        "summary": "Current health status per workload",
+        "parameters": [
+          {
+            "name": "workload",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": ["Exchange", "SharePoint", "Teams", "OneDrive", "Entra", "Intune", "PowerPlatform"],
+            "description": "Omit to return all workloads.",
+            "x-ms-summary": "Workload"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Health overview",
+            "schema": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/WorkloadHealth" }
+            }
+          }
+        }
+      }
+    },
+    "/incidents/active": {
+      "get": {
+        "operationId": "getActiveIncidents",
+        "summary": "Active service incidents",
+        "parameters": [
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": ["Sev0", "Sev1", "Sev2"],
+            "x-ms-summary": "Severity"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active incidents; empty array when none",
+            "schema": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/Incident" }
+            }
+          }
+        }
+      }
+    },
+    "/messageCenter": {
+      "get": {
+        "operationId": "getMessageCenterPosts",
+        "summary": "Message Center posts",
+        "parameters": [
+          {
+            "name": "impactingOnly",
+            "in": "query",
+            "required": false,
+            "type": "boolean",
+            "default": true,
+            "description": "Filter to service-impacting posts. Default true — the unfiltered feed is mostly roadmap announcements and will bury the answer.",
+            "x-ms-summary": "Impacting only"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Posts",
+            "schema": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/MessageCenterPost" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "WorkloadHealth": {
+      "type": "object",
+      "properties": {
+        "workload": { "type": "string", "x-ms-summary": "Workload" },
+        "status": {
+          "type": "string",
+          "enum": ["ServiceOperational", "ServiceDegradation", "ServiceInterruption", "RestoringService", "InvestigationSuspended", "Extended", "FalsePositive", "PIRPublished"],
+          "x-ms-summary": "Status"
+        },
+        "lastUpdated": { "type": "string", "format": "date-time", "x-ms-summary": "Last updated" }
+      }
+    },
+    "Incident": {
+      "type": "object",
+      "properties": {
+        "incidentId": { "type": "string", "x-ms-summary": "Incident ID" },
+        "title": { "type": "string", "x-ms-summary": "Title" },
+        "workload": { "type": "string", "x-ms-summary": "Workload" },
+        "severity": { "type": "string", "enum": ["Sev0", "Sev1", "Sev2"], "x-ms-summary": "Severity" },
+        "status": { "type": "string", "x-ms-summary": "Status" },
+        "startTime": { "type": "string", "format": "date-time", "x-ms-summary": "Started" },
+        "lastUpdated": { "type": "string", "format": "date-time", "x-ms-summary": "Last updated" },
+        "userImpact": { "type": "string", "x-ms-summary": "User impact" }
+      }
+    },
+    "MessageCenterPost": {
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "x-ms-summary": "Post ID" },
+        "title": { "type": "string", "x-ms-summary": "Title" },
+        "category": { "type": "string", "x-ms-summary": "Category" },
+        "actionRequiredByDate": { "type": "string", "format": "date-time", "x-ms-summary": "Action required by" },
+        "lastUpdated": { "type": "string", "format": "date-time", "x-ms-summary": "Last updated" }
+      }
+    }
+  }
+}

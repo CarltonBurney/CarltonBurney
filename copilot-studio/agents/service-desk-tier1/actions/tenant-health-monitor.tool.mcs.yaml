@@ -1,0 +1,72 @@
+# Tenant Health Monitor — REST tool
+#
+# CONTRACT NOT VERIFIED. Proposed contract. Reconcile with the real service.
+#
+# If you do not already have a tenant monitoring service, the Microsoft Graph
+# Service Health API covers most of this natively:
+#   GET /admin/serviceAnnouncement/healthOverviews
+#   GET /admin/serviceAnnouncement/issues
+# See docs/deployment.md for which route to take.
+
+kind: RestTool
+id: tool_tenantHealthMonitor
+displayName: Tenant Health Monitor
+description: >-
+  Reports current Microsoft 365 service health per workload and lists active
+  incidents and advisories. Use FIRST whenever a user reports that something
+  is broken, slow, or unavailable — before troubleshooting their device.
+  Read-only.
+
+openApiSpec: ../../connectors/tenant-health-monitor/apiDefinition.swagger.json
+
+connection:
+  kind: MakerProvidedConnection
+  connectionReference: cr_tenantHealthMonitor_readonly
+
+operations:
+  - operationId: getServiceHealth
+    enabled: true
+    requiresConfirmation: false
+    inputs:
+      - name: workload
+        description: >-
+          Service to check. One of: Exchange, SharePoint, Teams, OneDrive,
+          Entra, Intune, PowerPlatform. Omit to return all workloads. Map the
+          user's words to a workload — "email" and "Outlook" are Exchange,
+          "files" is SharePoint or OneDrive, "sign-in" and "MFA" are Entra.
+        required: false
+
+  - operationId: getActiveIncidents
+    enabled: true
+    requiresConfirmation: false
+    inputs:
+      - name: severity
+        description: "Filter by severity. One of Sev0, Sev1, Sev2. Omit for all."
+        required: false
+
+  - operationId: getMessageCenterPosts
+    enabled: true
+    requiresConfirmation: false
+    inputs:
+      - name: impactingOnly
+        description: >-
+          When true, return only posts flagged as service-impacting. Default
+          true — the full Message Center feed is mostly roadmap noise and will
+          bury the answer.
+        required: false
+
+# Ordering rule enforced in the topic, not left to the model: check tenant
+# health BEFORE device troubleshooting. Walking a user through an Outlook
+# profile rebuild during an Exchange Sev1 wastes their afternoon and adds a
+# ticket to a queue that is already on fire.
+
+responseHandling:
+  surfaceFields:
+    - workload
+    - status
+    - incidentId
+    - title
+    - severity
+    - startTime
+    - lastUpdated
+    - userImpact

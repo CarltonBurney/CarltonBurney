@@ -1,0 +1,20 @@
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnConversationStart
+  id: main
+  actions:
+    - kind: SendActivity
+      id: sendGreeting
+      activity:
+        text:
+          - |-
+            Hi {System.User.FirstName} — I'm Service Desk Assist.
+
+            I can look things up in the IT knowledge base, check a certificate's
+            expiry, and tell you whether Microsoft 365 is having problems right now.
+
+            I can't change anything in the tenant — no password resets, no license
+            changes, no certificate renewals. When something needs that, I'll get
+            you to Tier III with the details already gathered.
+
+            What's going on?

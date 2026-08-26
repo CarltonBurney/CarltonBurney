@@ -1,0 +1,95 @@
+# Conversational boosting — knowledge grounding
+#
+# Replaces the stock system topic of the same name. The change that matters:
+# the fallback when knowledge returns nothing is an honest "I don't have that"
+# plus an escalation, NOT a generatively-answered guess.
+#
+# In the stock topic the model answers from general training when the KB comes
+# up empty. For IT procedure that is the worst possible default — it produces
+# confident, plausible, wrong steps, and the user has no way to tell.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnUnknownIntent
+  id: main
+  actions:
+    - kind: SearchAndSummarizeContent
+      id: searchKb
+      userInput: =System.Activity.Text
+      variable: Topic.Answer
+
+      # KB only. No public web, no model general knowledge.
+      moderationLevel: High
+      additionalInstructions: |-
+        Answer only from the IT Service Desk Knowledge Base.
+
+        Always name the article you used.
+
+        If the retrieved articles do not actually answer the question, say so
+        plainly. Do not assemble an answer from loosely related articles — a
+        procedure stitched together from two different SOPs is not a procedure.
+
+        Never include a password, key, token, or connection string in your
+        answer even if one appears in the source article. Say that the value is
+        in the article and name it.
+
+        If the article is dated more than 12 months ago, say so, so the reader
+        can judge whether it is still current.
+
+      knowledgeSources:
+        - kb_sharepoint_itsd
+
+    - kind: ConditionGroup
+      id: condHasAnswer
+      conditions:
+        - id: condAnswerFound
+          condition: =!IsBlank(Topic.Answer)
+          actions:
+            - kind: SendActivity
+              id: msgAnswer
+              activity: "{Topic.Answer}"
+
+            - kind: Question
+              id: askResolved
+              conversationOutcome: ResolvedImplied
+              alwaysPrompt: true
+              variable: init:Topic.Resolved
+              prompt: Did that sort it?
+              entity: BooleanPrebuiltEntity
+
+            - kind: ConditionGroup
+              id: condResolved
+              conditions:
+                - id: condNotResolved
+                  condition: =Topic.Resolved = false
+                  actions:
+                    - kind: BeginDialog
+                      id: escalateUnresolved
+                      dialog: topic.EscalateToTier3
+                      input:
+                        binding:
+                          Reason: "Documented KB procedure did not resolve the issue"
+                          Severity: "Sev3"
+
+      elseActions:
+        - kind: SendActivity
+          id: msgNoAnswer
+          activity: |-
+            I don't have anything in the knowledge base that covers this.
+
+            I'm not going to guess at it — a made-up procedure for something
+            like this is worse than no answer, because you'd have no way to
+            tell it apart from a real one.
+
+            Let me get this to someone who'd know.
+
+        - kind: BeginDialog
+          id: escalateNoKb
+          dialog: topic.EscalateToTier3
+          input:
+            binding:
+              Reason: "No knowledge base coverage for the user's question"
+              Severity: "Sev3"
+
+inputType: {}
+outputType: {}

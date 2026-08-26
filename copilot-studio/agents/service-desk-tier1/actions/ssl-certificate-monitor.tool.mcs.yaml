@@ -1,0 +1,71 @@
+# SSL Certificate Monitor — REST tool
+#
+# CONTRACT NOT VERIFIED. This is a proposed contract, written against the
+# name of the tool, not read from its source. Reconcile every path, parameter,
+# and response field with the real service before deploying.
+
+kind: RestTool
+id: tool_sslCertificateMonitor
+displayName: SSL Certificate Monitor
+description: >-
+  Returns live TLS certificate status for a hostname: issuer, expiry date,
+  days remaining, and chain validity. Use whenever a user reports a
+  certificate warning, an untrusted-site error, a browser security block, or
+  asks when a certificate expires. Read-only — it cannot renew or install
+  certificates.
+
+openApiSpec: ../../connectors/ssl-certificate-monitor/apiDefinition.swagger.json
+
+connection:
+  # Maker-supplied connection with a read-only API key. The monitor exposes
+  # infrastructure state, not per-user data, so end-user auth buys nothing
+  # here and would fail for anyone without their own key.
+  kind: MakerProvidedConnection
+  connectionReference: cr_sslCertificateMonitor_readonly
+
+operations:
+  - operationId: getCertificateByHostname
+    enabled: true
+    # No confirmation prompt: read-only lookup, no side effects, and a
+    # confirmation step on every check makes the agent tedious for its
+    # single most common task.
+    requiresConfirmation: false
+    inputs:
+      - name: hostname
+        description: >-
+          Fully qualified domain name to check, without scheme or path.
+          Example: portal.contoso.com. If the user pastes a full URL, extract
+          the host before calling.
+        required: true
+      - name: port
+        description: TLS port. Defaults to 443. Only set when the user names a non-standard port.
+        required: false
+
+  - operationId: listExpiringCertificates
+    enabled: true
+    requiresConfirmation: false
+    inputs:
+      - name: withinDays
+        description: >-
+          Expiry horizon in days. Default 30. Use 7 when the user asks what is
+          urgent, 90 for planning questions.
+        required: false
+
+# Renewal and installation are deliberately absent. A Tier I/II agent that can
+# renew a production certificate can also renew the wrong one, and a bad
+# rotation on a public endpoint is a visible outage. Renewal stays with the
+# team that owns the endpoint.
+
+responseHandling:
+  # daysRemaining drives the escalation threshold in the certificate topic.
+  # If the real API returns only notAfter, compute the delta in the topic
+  # rather than asking the model to do date arithmetic — it will get it wrong
+  # across month and year boundaries.
+  surfaceFields:
+    - hostname
+    - subject
+    - issuer
+    - notAfter
+    - daysRemaining
+    - chainValid
+    - status

@@ -1,0 +1,123 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "SSL Certificate Monitor",
+    "description": "Read-only TLS certificate inspection. PROPOSED CONTRACT — not verified against the ssl-certificate-monitor implementation. Reconcile paths, parameters, and response fields before deploying.",
+    "version": "1.0.0"
+  },
+  "host": "ssl-monitor.contoso.com",
+  "basePath": "/api/v1",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "produces": ["application/json"],
+  "securityDefinitions": {
+    "apiKeyHeader": {
+      "type": "apiKey",
+      "in": "header",
+      "name": "X-Api-Key",
+      "description": "Read-only API key. Issue a key scoped to read operations only — a key that can also trigger renewals should never be held by a conversational agent."
+    }
+  },
+  "security": [{ "apiKeyHeader": [] }],
+  "paths": {
+    "/certificates": {
+      "get": {
+        "operationId": "getCertificateByHostname",
+        "summary": "Get certificate status for a hostname",
+        "description": "Returns the live TLS certificate presented by the host, including expiry and chain validity. Read-only.",
+        "parameters": [
+          {
+            "name": "hostname",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "description": "Fully qualified domain name, no scheme or path. Example: portal.contoso.com",
+            "x-ms-summary": "Hostname"
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "default": 443,
+            "description": "TLS port. Defaults to 443.",
+            "x-ms-summary": "Port"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Certificate found",
+            "schema": { "$ref": "#/definitions/Certificate" }
+          },
+          "404": {
+            "description": "Host not monitored or not reachable. Distinct from an invalid certificate — the agent must report this as a failed lookup, not as a certificate problem."
+          },
+          "504": {
+            "description": "TLS handshake timed out. Also a failed lookup, not a verdict."
+          }
+        }
+      }
+    },
+    "/certificates/expiring": {
+      "get": {
+        "operationId": "listExpiringCertificates",
+        "summary": "List certificates expiring within a window",
+        "parameters": [
+          {
+            "name": "withinDays",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "default": 30,
+            "description": "Expiry horizon in days.",
+            "x-ms-summary": "Within days"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching certificates",
+            "schema": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/Certificate" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "Certificate": {
+      "type": "object",
+      "properties": {
+        "hostname": { "type": "string", "x-ms-summary": "Hostname" },
+        "port": { "type": "integer", "x-ms-summary": "Port" },
+        "subject": { "type": "string", "x-ms-summary": "Subject" },
+        "issuer": { "type": "string", "x-ms-summary": "Issuer" },
+        "serialNumber": { "type": "string", "x-ms-summary": "Serial number" },
+        "notBefore": { "type": "string", "format": "date-time", "x-ms-summary": "Valid from" },
+        "notAfter": { "type": "string", "format": "date-time", "x-ms-summary": "Expires" },
+        "daysRemaining": {
+          "type": "integer",
+          "x-ms-summary": "Days remaining",
+          "description": "Whole days until expiry; zero or negative means expired. Returned by the API rather than computed by the agent — date arithmetic across month and year boundaries is a reliable source of model error."
+        },
+        "chainValid": {
+          "type": "boolean",
+          "x-ms-summary": "Chain valid",
+          "description": "False usually means a missing intermediate. A certificate can be in date and still fail here, and users still see a browser warning."
+        },
+        "selfSigned": { "type": "boolean", "x-ms-summary": "Self-signed" },
+        "subjectAlternativeNames": {
+          "type": "array",
+          "items": { "type": "string" },
+          "x-ms-summary": "SANs"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Healthy", "Warning", "Critical", "Expired", "ChainInvalid", "Unreachable"],
+          "x-ms-summary": "Status"
+        }
+      }
+    }
+  }
+}

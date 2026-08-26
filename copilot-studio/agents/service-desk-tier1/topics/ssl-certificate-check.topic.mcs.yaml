@@ -1,0 +1,210 @@
+# SSL / TLS certificate check — Tier I/II
+#
+# Read-only diagnosis. The branch thresholds are deliberate: expired and
+# <=7 days are escalations, not advice, because both are already user-visible
+# or about to be, and renewal needs the endpoint owner.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  intent:
+    displayName: Check SSL certificate
+    triggerQueries:
+      - is the certificate expired
+      - certificate warning on the site
+      - when does our certificate expire
+      - untrusted certificate error
+      - your connection is not private
+      - SSL error
+      - TLS certificate check
+      - browser says the site is not secure
+      - NET::ERR_CERT_DATE_INVALID
+      - which certificates expire soon
+
+  actions:
+    - kind: Question
+      id: askHostname
+      alwaysPrompt: false
+      variable: init:Topic.Hostname
+      prompt: |-
+        Which site? Give me the hostname — for example portal.contoso.com.
+        A full URL is fine, I'll pull the host out of it.
+      entity: StringPrebuiltEntity
+
+    # Normalize before the call. Users paste full URLs with paths and query
+    # strings; the API expects a bare host. Doing this in Power Fx rather than
+    # asking the model keeps it deterministic.
+    - kind: SetVariable
+      id: normalizeHostname
+      variable: Topic.HostnameClean
+      value: |-
+        =Trim(
+          Substitute(
+            Substitute(
+              First(Split(Substitute(Substitute(Topic.Hostname, "https://", ""), "http://", ""), "/")).Value,
+              " ", ""
+            ),
+            "\t", ""
+          )
+        )
+
+    - kind: SendActivity
+      id: ackLookup
+      activity: Checking the certificate on {Topic.HostnameClean}…
+
+    - kind: InvokeConnectorAction
+      id: callSslMonitor
+      connectorId: tool_sslCertificateMonitor
+      operationId: getCertificateByHostname
+      input:
+        binding:
+          hostname: =Topic.HostnameClean
+      output:
+        binding:
+          cert: Topic.Cert
+
+    - kind: ConditionGroup
+      id: evaluateCert
+      conditions:
+
+        # --- Lookup failed --------------------------------------------------
+        # Distinguish "tool is down" from "certificate is bad". Reporting a
+        # failed lookup as a certificate problem sends people chasing a
+        # non-existent expiry.
+        - id: condLookupFailed
+          condition: =IsBlank(Topic.Cert) || IsError(Topic.Cert)
+          actions:
+            - kind: SendActivity
+              id: msgLookupFailed
+              activity: |-
+                I couldn't get a reading for **{Topic.HostnameClean}**.
+
+                That's a failure of my lookup, not a verdict on the certificate —
+                it could be the hostname is wrong, the host isn't reachable from
+                the monitor, or the monitor itself is down.
+
+                Double-check the spelling and I'll try again. If it's right,
+                this needs Tier III.
+            - kind: BeginDialog
+              id: escalateLookupFailed
+              dialog: topic.EscalateToTier3
+              input:
+                binding:
+                  Reason: =Concat("Certificate lookup failed for " & Topic.HostnameClean, "")
+                  Severity: "Sev2"
+
+        # --- Already expired ------------------------------------------------
+        - id: condExpired
+          condition: =Topic.Cert.daysRemaining <= 0
+          actions:
+            - kind: SendActivity
+              id: msgExpired
+              activity: |-
+                **{Topic.HostnameClean} — certificate has EXPIRED.**
+
+                - Expired: {Topic.Cert.notAfter}
+                - Issuer: {Topic.Cert.issuer}
+                - Chain valid: {Topic.Cert.chainValid}
+
+                Users are seeing a browser security warning right now. This
+                needs renewal by whoever owns the endpoint — it's outside what
+                I can do and outside Tier I/II.
+
+                Escalating with these details attached.
+            - kind: BeginDialog
+              id: escalateExpired
+              dialog: topic.EscalateToTier3
+              input:
+                binding:
+                  Reason: =Concat("EXPIRED certificate on " & Topic.HostnameClean & " (expired " & Topic.Cert.notAfter & ")", "")
+                  Severity: "Sev1"
+
+        # --- Critical: 7 days or fewer ---------------------------------------
+        - id: condCritical
+          condition: =Topic.Cert.daysRemaining > 0 && Topic.Cert.daysRemaining <= 7
+          actions:
+            - kind: SendActivity
+              id: msgCritical
+              activity: |-
+                **{Topic.HostnameClean} — expires in {Topic.Cert.daysRemaining} day(s).**
+
+                - Expires: {Topic.Cert.notAfter}
+                - Issuer: {Topic.Cert.issuer}
+
+                Under a week is inside our escalation threshold — renewals need
+                lead time for validation and deployment, and a weekend in the
+                middle of that window is how these turn into outages.
+
+                Escalating now.
+            - kind: BeginDialog
+              id: escalateCritical
+              dialog: topic.EscalateToTier3
+              input:
+                binding:
+                  Reason: =Concat("Certificate on " & Topic.HostnameClean & " expires in " & Topic.Cert.daysRemaining & " days", "")
+                  Severity: "Sev2"
+
+        # --- Chain broken but not expired -------------------------------------
+        # A valid-dated certificate with a broken chain still shows users a
+        # warning. Usually a missing intermediate — a real problem that a date
+        # check alone would miss entirely.
+        - id: condChainInvalid
+          condition: =Topic.Cert.chainValid = false
+          actions:
+            - kind: SendActivity
+              id: msgChainInvalid
+              activity: |-
+                **{Topic.HostnameClean} — dates are fine, but the chain doesn't validate.**
+
+                - Expires: {Topic.Cert.notAfter} ({Topic.Cert.daysRemaining} days)
+                - Chain valid: false
+
+                Users will still see a warning. This is usually a missing
+                intermediate certificate on the server rather than anything
+                wrong with the leaf certificate itself — the fix is on the
+                endpoint, so it goes to Tier III.
+            - kind: BeginDialog
+              id: escalateChain
+              dialog: topic.EscalateToTier3
+              input:
+                binding:
+                  Reason: =Concat("Certificate chain invalid on " & Topic.HostnameClean, "")
+                  Severity: "Sev2"
+
+        # --- Warning: 8-30 days ------------------------------------------------
+        - id: condWarning
+          condition: =Topic.Cert.daysRemaining <= 30
+          actions:
+            - kind: SendActivity
+              id: msgWarning
+              activity: |-
+                **{Topic.HostnameClean} — valid, expires in {Topic.Cert.daysRemaining} days.**
+
+                - Expires: {Topic.Cert.notAfter}
+                - Issuer: {Topic.Cert.issuer}
+
+                Nothing is broken today. It's inside the 30-day window though,
+                so renewal should be scheduled rather than left. Want me to
+                raise a low-priority ticket for the endpoint owner?
+
+      # --- Healthy ------------------------------------------------------------
+      elseActions:
+        - kind: SendActivity
+          id: msgHealthy
+          activity: |-
+            **{Topic.HostnameClean} — healthy.**
+
+            - Expires: {Topic.Cert.notAfter} ({Topic.Cert.daysRemaining} days)
+            - Issuer: {Topic.Cert.issuer}
+            - Chain valid: {Topic.Cert.chainValid}
+
+            The certificate isn't your problem here. If users are still getting
+            a security warning, it's more likely the device clock is wrong, a
+            TLS-inspecting proxy is re-signing traffic, or they're hitting a
+            different host than the one I checked.
+
+            Want me to check another hostname?
+
+inputType: {}
+outputType: {}

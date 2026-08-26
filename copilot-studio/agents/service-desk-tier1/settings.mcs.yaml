@@ -1,0 +1,30 @@
+kind: AgentSettings
+schemaName: cr_serviceDeskTier1
+
+authentication:
+  # Microsoft Entra ID SSO. Required — the SharePoint knowledge source needs a
+  # user identity to apply permission trimming, and the escalation topic needs
+  # a real requester identity on the ticket.
+  kind: AzureActiveDirectory
+  requireUserSignIn: true
+
+security:
+  # Tier I/II handles account and access questions. Transcript retention is
+  # the exposure: chat logs will contain usernames, device names, error text,
+  # and sometimes more than the user meant to paste.
+  webChannelSecurityEnabled: true
+  allowedChannels:
+    - MicrosoftTeams
+  # Teams only, deliberately. The agent reads permission-trimmed SharePoint
+  # content; an anonymous web channel has no identity to trim against.
+
+analytics:
+  conversationTranscriptsEnabled: true
+  # Set retention to match your data handling policy. Transcripts here are
+  # support records containing user and device identifiers.
+
+knowledge:
+  generalKnowledgeEnabled: false
+  # Off by design. If the KB has no answer the agent must say so and escalate,
+  # not improvise from training data. A confident wrong procedure costs more
+  # than a handoff.

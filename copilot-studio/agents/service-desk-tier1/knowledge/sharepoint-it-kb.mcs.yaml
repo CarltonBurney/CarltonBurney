@@ -1,0 +1,49 @@
+# IT Service Desk Knowledge Base — SharePoint knowledge source
+#
+# PLACEHOLDER SITE. Replace the url below with your real KB library before
+# deploying. The path is intentionally scoped to a single document library,
+# not the whole site — a site-wide scope pulls in project files, meeting
+# notes, and drafts, and the agent will cite them as if they were procedure.
+
+kind: SearchAndSummarizeContent
+id: kb_sharepoint_itsd
+displayName: IT Service Desk Knowledge Base
+description: >-
+  Approved Tier I/II procedures, SOPs, and known-issue articles for the
+  service desk. Use for "how do I", "what is the procedure for", and
+  policy questions. Do not use for live system state.
+
+connectionType: SharePoint
+
+sources:
+  # --- REPLACE BEFORE DEPLOY -------------------------------------------
+  # Made-up placeholder tenant and path.
+  - url: https://contoso.sharepoint.com/sites/IT-ServiceDesk/KnowledgeBase
+  # ---------------------------------------------------------------------
+
+# End-user authentication, NOT maker credentials. This is the important
+# setting: with end-user auth, SharePoint permission trimming applies, so the
+# agent can only surface articles the person asking is already allowed to
+# read. With maker credentials the agent reads as the maker and will happily
+# quote restricted content to anyone who asks.
+authentication:
+  kind: EndUserAuthentication
+  required: true
+
+# Keep the agent inside approved content. Without this the model falls back to
+# general training and answers procedure questions with plausible fiction.
+groundingBehavior:
+  answerFromKnowledgeOnly: true
+  includeCitations: true
+  citationRequired: true
+
+# Recommended library layout (create these folders in the library):
+#   /Procedures        - step-by-step SOPs, one task per document
+#   /Known-Issues      - symptom -> cause -> workaround, dated
+#   /Policies          - what users are and are not permitted to do
+#   /Escalation        - Tier III contacts, on-call rota, severity matrix
+#   /_Archive          - EXCLUDED from indexing, see below
+#
+# Superseded articles must move to /_Archive. An out-of-date SOP that stays
+# in the indexed path is worse than no SOP: the agent cites it with full
+# confidence and the user follows a procedure that no longer works.

@@ -1,0 +1,150 @@
+# Sign-in troubleshooting — the core Tier I light-troubleshooting path
+#
+# Order is the whole point of this topic: check tenant health BEFORE walking
+# anyone through device steps, and route anything that smells like compromise
+# to security instead of troubleshooting it.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  intent:
+    displayName: Sign-in troubleshooting
+    triggerQueries:
+      - I cannot sign in
+      - user cannot log in to Teams
+      - password not working
+      - locked out of my account
+      - MFA is not working
+      - not receiving the authenticator prompt
+      - keeps asking me to sign in
+      - account is locked
+      - cannot access Outlook
+
+  actions:
+    # --- Security triage first -------------------------------------------
+    # Unexpected MFA prompts are the signal of an in-progress password spray
+    # or an attacker with valid credentials. Treating that as a routine
+    # sign-in problem is how an account compromise gets a day's head start.
+    - kind: Question
+      id: askUnexpectedPrompts
+      alwaysPrompt: true
+      variable: init:Topic.UnexpectedMfa
+      prompt: |-
+        First, one security question: have you been getting MFA prompts you
+        didn't ask for — approvals popping up when you weren't signing in?
+      entity: BooleanPrebuiltEntity
+
+    - kind: ConditionGroup
+      id: condMfaFatigue
+      conditions:
+        - id: condMfaFatigueYes
+          condition: =Topic.UnexpectedMfa = true
+          actions:
+            - kind: SendActivity
+              id: msgMfaFatigue
+              activity: |-
+                Stop — that changes what this is.
+
+                Unexpected MFA prompts mean someone else likely has your password
+                and is trying to get past your second factor. This isn't a
+                sign-in problem, it's a possible compromise.
+
+                **Deny every prompt you didn't start.** Don't approve one to make
+                them stop.
+
+                Escalating to security now.
+            - kind: BeginDialog
+              id: escalateMfaFatigue
+              dialog: topic.EscalateToTier3
+              input:
+                binding:
+                  Reason: "Unsolicited MFA prompts — possible credential compromise / MFA fatigue attack"
+                  Severity: "Sev0"
+            - kind: EndDialog
+              id: endMfaFatigue
+
+    # --- Scope check ------------------------------------------------------
+    - kind: Question
+      id: askScope
+      alwaysPrompt: true
+      variable: init:Topic.OthersAffected
+      prompt: Is anyone else hitting this, or is it just you?
+      entity: BooleanPrebuiltEntity
+
+    - kind: ConditionGroup
+      id: condScope
+      conditions:
+        - id: condMultipleUsers
+          condition: =Topic.OthersAffected = true
+          actions:
+            - kind: SendActivity
+              id: msgCheckingTenant
+              activity: |-
+                If it's more than one person, it's worth ruling out a service
+                issue before touching any devices. Checking now.
+
+            # Redirect rather than duplicate the health logic.
+            - kind: BeginDialog
+              id: redirectToHealth
+              dialog: topic.TenantHealthCheck
+            - kind: EndDialog
+              id: endMultiUser
+
+    # --- Single user, no security signal: guided self-service -------------
+    - kind: SendActivity
+      id: msgSelfServiceSteps
+      activity: |-
+        Single user, no service incident — so it's local. Try these three, in order:
+
+        1. **Sign out completely and back in.** Not closing the app — sign out
+           from the account menu, then back in. This forces a fresh token; a
+           stale one produces exactly this symptom.
+        2. **Try the web version** at office.com in a private window. If the web
+           works and the app doesn't, it's the app's cached credentials, not
+           your account.
+        3. **Check the date and time on the device.** A clock more than about
+           five minutes off will fail authentication and the error message
+           won't mention the clock at all.
+
+        Which of those changed anything?
+
+    - kind: Question
+      id: askOutcome
+      alwaysPrompt: true
+      variable: init:Topic.StepsWorked
+      prompt: Did any of that get you back in?
+      entity: BooleanPrebuiltEntity
+
+    - kind: ConditionGroup
+      id: condOutcome
+      conditions:
+        - id: condWorked
+          condition: =Topic.StepsWorked = true
+          actions:
+            - kind: SendActivity
+              id: msgWorked
+              conversationOutcome: Resolved
+              activity: |-
+                Good. If it comes back more than once this week, say so — a
+                recurring token failure usually means a policy or device
+                registration problem underneath, and that one does need Tier III.
+
+      elseActions:
+        - kind: SendActivity
+          id: msgDidNotWork
+          activity: |-
+            That's my full Tier I/II range for sign-in. Beyond this it needs
+            someone who can see the sign-in logs and your account's Conditional
+            Access state — I can't, and I can't reset or unlock anything.
+
+        - kind: BeginDialog
+          id: escalateSignin
+          dialog: topic.EscalateToTier3
+          input:
+            binding:
+              Reason: "Sign-in failure persists after standard Tier I/II steps; no service incident; single user"
+              Severity: "Sev3"
+
+inputType: {}
+outputType: {}

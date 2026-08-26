@@ -1,0 +1,161 @@
+# Tenant service health check — Tier I/II
+#
+# This topic runs BEFORE device-level troubleshooting, by design. The single
+# most common Tier I failure mode is spending twenty minutes rebuilding a user's
+# Outlook profile during a service-side incident.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  intent:
+    displayName: Check tenant service health
+    triggerQueries:
+      - is Teams down
+      - is Exchange having problems
+      - is there an outage
+      - Outlook is not working for anyone
+      - SharePoint is slow
+      - are there any active incidents
+      - is Microsoft 365 down
+      - service health check
+      - multiple users cannot sign in
+      - everyone is having the same problem
+
+  actions:
+    - kind: Question
+      id: askWorkload
+      alwaysPrompt: false
+      variable: init:Topic.Workload
+      prompt: |-
+        Which service? Exchange, SharePoint, Teams, OneDrive, Entra (sign-in/MFA),
+        Intune, or Power Platform. Say "all" if you're not sure which one.
+      entity: StringPrebuiltEntity
+
+    - kind: SendActivity
+      id: ackHealth
+      activity: Checking service health…
+
+    - kind: InvokeConnectorAction
+      id: callServiceHealth
+      connectorId: tool_tenantHealthMonitor
+      operationId: getServiceHealth
+      input:
+        binding:
+          # "all" maps to blank, which the API treats as every workload.
+          workload: =If(Lower(Topic.Workload) = "all", Blank(), Topic.Workload)
+      output:
+        binding:
+          health: Topic.Health
+
+    - kind: InvokeConnectorAction
+      id: callActiveIncidents
+      connectorId: tool_tenantHealthMonitor
+      operationId: getActiveIncidents
+      output:
+        binding:
+          incidents: Topic.Incidents
+
+    - kind: ConditionGroup
+      id: evaluateHealth
+      conditions:
+
+        - id: condHealthUnavailable
+          condition: =IsBlank(Topic.Health) || IsError(Topic.Health)
+          actions:
+            - kind: SendActivity
+              id: msgHealthUnavailable
+              activity: |-
+                I couldn't reach the health monitor, so I can't tell you whether
+                this is service-side or local.
+
+                I'd rather say that than guess. Treat the cause as unknown for
+                now — check the Microsoft 365 admin center service health page
+                directly if you have access.
+            - kind: BeginDialog
+              id: escalateMonitorDown
+              dialog: topic.EscalateToTier3
+              input:
+                binding:
+                  Reason: "Tenant Health Monitor unreachable — cannot determine service state"
+                  Severity: "Sev2"
+
+        # Active incident: stop troubleshooting the endpoint entirely.
+        - id: condActiveIncident
+          condition: =CountRows(Topic.Incidents) > 0
+          actions:
+            - kind: SendActivity
+              id: msgActiveIncident
+              activity: |-
+                **There's an active incident. This is service-side, not the user's device.**
+
+                {Topic.Incidents.title}
+                - Incident: {Topic.Incidents.incidentId}
+                - Severity: {Topic.Incidents.severity}
+                - Started: {Topic.Incidents.startTime}
+                - Impact: {Topic.Incidents.userImpact}
+                - Last update: {Topic.Incidents.lastUpdated}
+
+                Don't rebuild profiles, reinstall clients, or reset anything —
+                none of it will help and it makes the ticket harder to close out.
+
+                What to do instead: attach this incident ID to any tickets that
+                come in, tell affected users it's a known Microsoft-side issue,
+                and wait for the next update.
+
+            - kind: Question
+              id: askLinkTickets
+              alwaysPrompt: true
+              variable: init:Topic.LinkTickets
+              prompt: Do you have open tickets that should be linked to this incident?
+              entity: BooleanPrebuiltEntity
+
+            - kind: ConditionGroup
+              id: condLink
+              conditions:
+                - id: condLinkYes
+                  condition: =Topic.LinkTickets = true
+                  actions:
+                    - kind: SendActivity
+                      id: msgLinkYes
+                      activity: |-
+                        Link them to **{Topic.Incidents.incidentId}** and set them to
+                        "pending vendor". I can't update tickets myself — that's a
+                        write action and it's outside my scope.
+
+        # Degraded but no declared incident — the ambiguous case.
+        - id: condDegraded
+          condition: =Topic.Health.status <> "ServiceOperational"
+          actions:
+            - kind: SendActivity
+              id: msgDegraded
+              activity: |-
+                **{Topic.Health.workload} is showing as {Topic.Health.status}**, but
+                there's no declared incident yet.
+
+                That usually means either Microsoft hasn't posted one, or the
+                degradation is narrow enough that it's only hitting some tenants.
+
+                Worth gathering before this goes further: how many users are
+                affected, when it started, and whether it's specific to one
+                office, network, or client version. If it's more than five users,
+                escalate now rather than troubleshooting individually.
+
+      elseActions:
+        - kind: SendActivity
+          id: msgOperational
+          activity: |-
+            **{Topic.Health.workload} — all services operational.** No active incidents.
+
+            So this one is local to the user or their device. Worth checking, roughly in this order:
+
+            1. Is it just this user, or others too? Have them try a different device
+               or the web client.
+            2. Sign out fully and back in — not just closing the app.
+            3. Check their network: VPN, proxy, or a captive portal will produce
+               symptoms that look exactly like an outage.
+
+            Tell me what happens and I'll look up the relevant procedure in the KB.
+
+inputType: {}
+outputType: {}

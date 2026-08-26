@@ -1,0 +1,122 @@
+# Escalation to Tier III
+#
+# Called by other topics with a reason and severity, and directly triggerable
+# by the user. Deterministic on purpose — escalation is the one path that must
+# not depend on the model deciding it is warranted.
+#
+# The agent does not create the ticket. Creating one is a write action, and a
+# duplicate or misfiled ticket in an incident queue costs more than the thirty
+# seconds it saves. It produces a complete handoff summary instead.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  intent:
+    displayName: Escalate to Tier III
+    triggerQueries:
+      - escalate this
+      - I need a person
+      - this needs an admin
+      - transfer me to Tier 3
+      - none of that worked
+      - I think we have been compromised
+      - this is a security issue
+      - I need someone with admin rights
+
+  actions:
+    # Security escalations bypass everything. Any delay here is the wrong
+    # trade, and asking a compromised user to try more steps first can destroy
+    # the evidence.
+    - kind: ConditionGroup
+      id: condSecurityFastPath
+      conditions:
+        - id: condIsSecurity
+          condition: =Topic.Severity = "Sev0" || Topic.Severity = "Security"
+          actions:
+            - kind: SendActivity
+              id: msgSecurityFastPath
+              activity: |-
+                **Security escalation — going straight to the on-call security contact.**
+
+                Do these now, before anything else:
+                1. Disconnect the affected device from the network. Don't power it off —
+                   that destroys volatile evidence.
+                2. Don't delete anything, including suspicious email.
+                3. Don't change the password yet — the security team will want to
+                   see the account state as it is.
+
+                Contact details are in the KB under /Escalation.
+            - kind: EndDialog
+              id: endSecurity
+
+    - kind: Question
+      id: askImpact
+      alwaysPrompt: true
+      variable: init:Topic.ImpactScope
+      prompt: |-
+        Before I write this up — how many people are affected?
+        (Just this user / a team / a site / everyone)
+      entity: StringPrebuiltEntity
+
+    - kind: Question
+      id: askAttempted
+      alwaysPrompt: true
+      variable: init:Topic.Attempted
+      prompt: What's already been tried? Include anything that changed the symptom, even slightly.
+      entity: StringPrebuiltEntity
+
+    - kind: SendActivity
+      id: msgHandoffSummary
+      activity: |-
+        **Tier III handoff — copy this into the ticket**
+
+        - Requester: {System.User.DisplayName} ({System.User.PrincipalName})
+        - Raised: {System.Conversation.Id}
+        - Reason: {Topic.Reason}
+        - Severity: {Topic.Severity}
+        - Scope: {Topic.ImpactScope}
+        - Already attempted: {Topic.Attempted}
+
+        Two things I could not check, so state them explicitly rather than
+        leaving Tier III to assume:
+        - Whether this reproduces on a second device
+        - Whether the affected account has any non-standard licensing or policy
+
+        I can't create or update the ticket myself — that's a write action and
+        it's outside my scope. Raise it through the normal queue with the above
+        pasted in.
+
+    - kind: Question
+      id: askAnythingElse
+      conversationOutcome: Escalated
+      alwaysPrompt: true
+      variable: init:Topic.Continue
+      prompt: Anything else I can look up while you raise that?
+      entity: BooleanPrebuiltEntity
+
+    - kind: ConditionGroup
+      id: condContinue
+      conditions:
+        - id: condContinueYes
+          condition: =Topic.Continue = true
+          actions:
+            - kind: SendActivity
+              id: msgContinueYes
+              activity: Go ahead.
+      elseActions:
+        - kind: SendActivity
+          id: msgContinueNo
+          activity: Good luck with it.
+
+# Inputs supplied by calling topics. Both default to blank so the topic still
+# works when a user triggers it directly rather than being routed here.
+inputType:
+  properties:
+    Reason:
+      description: Why this is being escalated
+      type: String
+    Severity:
+      description: "Sev0 (security), Sev1 (outage), Sev2 (degraded), Sev3 (single user)"
+      type: String
+outputType: {}
