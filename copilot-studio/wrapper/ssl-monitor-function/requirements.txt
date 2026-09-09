@@ -1,0 +1,5 @@
+# The wrapper itself needs only the Functions runtime binding library.
+# ssl_cert_manager.py uses the Python standard library exclusively — that is a
+# deliberate property of the upstream tool, so do not add dependencies here
+# without a reason that survives review.
+azure-functions==1.21.3

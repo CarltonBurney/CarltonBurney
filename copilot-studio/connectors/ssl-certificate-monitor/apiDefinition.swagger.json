@@ -2,23 +2,33 @@
   "swagger": "2.0",
   "info": {
     "title": "SSL Certificate Monitor",
-    "description": "HTTP wrapper over ssl_cert_manager.py (CarltonBurney/ssl-certificate-monitor @ 86ac18c). VERIFIED against that source: field names, status values, and thresholds below match check_domain() exactly. NOTE: the upstream tool is a Python CLI, not a service — this spec describes the wrapper you must deploy in front of it. See docs/deployment.md.",
+    "description": "HTTP wrapper over ssl_cert_manager.py (CarltonBurney/ssl-certificate-monitor @ 86ac18c). VERIFIED against that source: field names, status values and thresholds match check_domain() exactly. The wrapper implementing this spec is at copilot-studio/wrapper/ssl-monitor-function/ (Azure Functions, 36 passing tests).",
     "version": "1.0.0"
   },
   "host": "ssl-monitor.example.internal",
   "basePath": "/api/v1",
-  "schemes": ["https"],
-  "consumes": ["application/json"],
-  "produces": ["application/json"],
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
   "securityDefinitions": {
-    "apiKeyHeader": {
+    "functionKey": {
       "type": "apiKey",
       "in": "header",
-      "name": "X-Api-Key",
-      "description": "Key for the wrapper. The underlying tool has no auth of its own — it opens a socket and reads a certificate — so all access control lives in the wrapper."
+      "name": "x-functions-key",
+      "description": "Azure Functions key. The underlying tool has no auth of its own, so this is the only access control in front of it."
     }
   },
-  "security": [{ "apiKeyHeader": [] }],
+  "security": [
+    {
+      "functionKey": []
+    }
+  ],
   "paths": {
     "/certificates": {
       "get": {
@@ -46,8 +56,10 @@
         ],
         "responses": {
           "200": {
-            "description": "Result. Note that an unreachable host also returns 200 with status ERROR — the tool does not raise.",
-            "schema": { "$ref": "#/definitions/CertificateResult" }
+            "description": "Result. Note that an unreachable host also returns 200 with status ERROR \u2014 the tool does not raise.",
+            "schema": {
+              "$ref": "#/definitions/CertificateResult"
+            }
           }
         }
       }
@@ -56,7 +68,7 @@
       "post": {
         "operationId": "checkDomainBatch",
         "summary": "Check several domains at once",
-        "description": "Wraps run() with an explicit domain list. Use for 'which certificates expire soon' — the tool has no server-side expiry filter, so the caller filters the returned rows by status.",
+        "description": "Wraps run() with an explicit domain list. Use for 'which certificates expire soon' \u2014 the tool has no server-side expiry filter, so the caller filters the returned rows by status.",
         "parameters": [
           {
             "name": "body",
@@ -67,8 +79,15 @@
               "properties": {
                 "domains": {
                   "type": "array",
-                  "items": { "type": "string" },
+                  "items": {
+                    "type": "string"
+                  },
                   "description": "Domains to check. Matches the {\"domains\": [...]} shape load_from_json() already accepts."
+                },
+                "port": {
+                  "type": "integer",
+                  "default": 443,
+                  "description": "TLS port applied to every domain in the batch."
                 }
               }
             }
@@ -79,7 +98,9 @@
             "description": "One result per domain",
             "schema": {
               "type": "array",
-              "items": { "$ref": "#/definitions/CertificateResult" }
+              "items": {
+                "$ref": "#/definitions/CertificateResult"
+              }
             }
           }
         }
@@ -89,12 +110,22 @@
   "definitions": {
     "CertificateResult": {
       "type": "object",
-      "description": "Exact return shape of check_domain(). Do not add fields here that the tool does not produce — the agent will render them blank.",
+      "description": "Exact return shape of check_domain(). Do not add fields here that the tool does not produce \u2014 the agent will render them blank.",
       "properties": {
-        "domain": { "type": "string", "x-ms-summary": "Domain" },
+        "domain": {
+          "type": "string",
+          "x-ms-summary": "Domain"
+        },
         "status": {
           "type": "string",
-          "enum": ["EXPIRED", "CRITICAL", "WARNING", "INFO", "OK", "ERROR"],
+          "enum": [
+            "EXPIRED",
+            "CRITICAL",
+            "WARNING",
+            "INFO",
+            "OK",
+            "ERROR"
+          ],
           "x-ms-summary": "Status",
           "description": "Tiers from THRESHOLDS: EXPIRED (days_left < 0), CRITICAL (< 7), WARNING (< 30), INFO (< 60), OK (60+), ERROR (no certificate retrieved)."
         },

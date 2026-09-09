@@ -1,0 +1,13 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+
+    "SSL_MAX_BATCH": "50",
+    "SSL_MAX_WORKERS": "8",
+
+    "_comment_allowlist": "Empty allows any domain. Leaving it empty makes this endpoint a port prober for anyone holding the function key. Set it to your own domains unless the endpoint is network-isolated to the agent.",
+    "SSL_DOMAIN_ALLOWLIST": ""
+  }
+}
