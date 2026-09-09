@@ -2,10 +2,10 @@
   "swagger": "2.0",
   "info": {
     "title": "SSL Certificate Monitor",
-    "description": "Read-only TLS certificate inspection. PROPOSED CONTRACT — not verified against the ssl-certificate-monitor implementation. Reconcile paths, parameters, and response fields before deploying.",
+    "description": "HTTP wrapper over ssl_cert_manager.py (CarltonBurney/ssl-certificate-monitor @ 86ac18c). VERIFIED against that source: field names, status values, and thresholds below match check_domain() exactly. NOTE: the upstream tool is a Python CLI, not a service — this spec describes the wrapper you must deploy in front of it. See docs/deployment.md.",
     "version": "1.0.0"
   },
-  "host": "ssl-monitor.contoso.com",
+  "host": "ssl-monitor.example.internal",
   "basePath": "/api/v1",
   "schemes": ["https"],
   "consumes": ["application/json"],
@@ -15,7 +15,7 @@
       "type": "apiKey",
       "in": "header",
       "name": "X-Api-Key",
-      "description": "Read-only API key. Issue a key scoped to read operations only — a key that can also trigger renewals should never be held by a conversational agent."
+      "description": "Key for the wrapper. The underlying tool has no auth of its own — it opens a socket and reads a certificate — so all access control lives in the wrapper."
     }
   },
   "security": [{ "apiKeyHeader": [] }],
@@ -23,16 +23,16 @@
     "/certificates": {
       "get": {
         "operationId": "getCertificateByHostname",
-        "summary": "Get certificate status for a hostname",
-        "description": "Returns the live TLS certificate presented by the host, including expiry and chain validity. Read-only.",
+        "summary": "Check one domain's certificate expiry",
+        "description": "Wraps check_domain(). Performs a live TLS handshake and returns expiry and a status tier. Read-only.",
         "parameters": [
           {
-            "name": "hostname",
+            "name": "domain",
             "in": "query",
             "required": true,
             "type": "string",
-            "description": "Fully qualified domain name, no scheme or path. Example: portal.contoso.com",
-            "x-ms-summary": "Hostname"
+            "description": "Domain name, no scheme or path. Example: portal.example.com",
+            "x-ms-summary": "Domain"
           },
           {
             "name": "port",
@@ -40,45 +40,46 @@
             "required": false,
             "type": "integer",
             "default": 443,
-            "description": "TLS port. Defaults to 443.",
+            "description": "TLS port. check_domain() accepts this; the CLI does not expose it.",
             "x-ms-summary": "Port"
           }
         ],
         "responses": {
           "200": {
-            "description": "Certificate found",
-            "schema": { "$ref": "#/definitions/Certificate" }
-          },
-          "404": {
-            "description": "Host not monitored or not reachable. Distinct from an invalid certificate — the agent must report this as a failed lookup, not as a certificate problem."
-          },
-          "504": {
-            "description": "TLS handshake timed out. Also a failed lookup, not a verdict."
+            "description": "Result. Note that an unreachable host also returns 200 with status ERROR — the tool does not raise.",
+            "schema": { "$ref": "#/definitions/CertificateResult" }
           }
         }
       }
     },
-    "/certificates/expiring": {
-      "get": {
-        "operationId": "listExpiringCertificates",
-        "summary": "List certificates expiring within a window",
+    "/certificates/batch": {
+      "post": {
+        "operationId": "checkDomainBatch",
+        "summary": "Check several domains at once",
+        "description": "Wraps run() with an explicit domain list. Use for 'which certificates expire soon' — the tool has no server-side expiry filter, so the caller filters the returned rows by status.",
         "parameters": [
           {
-            "name": "withinDays",
-            "in": "query",
-            "required": false,
-            "type": "integer",
-            "default": 30,
-            "description": "Expiry horizon in days.",
-            "x-ms-summary": "Within days"
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "domains": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Domains to check. Matches the {\"domains\": [...]} shape load_from_json() already accepts."
+                }
+              }
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Matching certificates",
+            "description": "One result per domain",
             "schema": {
               "type": "array",
-              "items": { "$ref": "#/definitions/Certificate" }
+              "items": { "$ref": "#/definitions/CertificateResult" }
             }
           }
         }
@@ -86,36 +87,31 @@
     }
   },
   "definitions": {
-    "Certificate": {
+    "CertificateResult": {
       "type": "object",
+      "description": "Exact return shape of check_domain(). Do not add fields here that the tool does not produce — the agent will render them blank.",
       "properties": {
-        "hostname": { "type": "string", "x-ms-summary": "Hostname" },
-        "port": { "type": "integer", "x-ms-summary": "Port" },
-        "subject": { "type": "string", "x-ms-summary": "Subject" },
-        "issuer": { "type": "string", "x-ms-summary": "Issuer" },
-        "serialNumber": { "type": "string", "x-ms-summary": "Serial number" },
-        "notBefore": { "type": "string", "format": "date-time", "x-ms-summary": "Valid from" },
-        "notAfter": { "type": "string", "format": "date-time", "x-ms-summary": "Expires" },
-        "daysRemaining": {
-          "type": "integer",
-          "x-ms-summary": "Days remaining",
-          "description": "Whole days until expiry; zero or negative means expired. Returned by the API rather than computed by the agent — date arithmetic across month and year boundaries is a reliable source of model error."
-        },
-        "chainValid": {
-          "type": "boolean",
-          "x-ms-summary": "Chain valid",
-          "description": "False usually means a missing intermediate. A certificate can be in date and still fail here, and users still see a browser warning."
-        },
-        "selfSigned": { "type": "boolean", "x-ms-summary": "Self-signed" },
-        "subjectAlternativeNames": {
-          "type": "array",
-          "items": { "type": "string" },
-          "x-ms-summary": "SANs"
-        },
+        "domain": { "type": "string", "x-ms-summary": "Domain" },
         "status": {
           "type": "string",
-          "enum": ["Healthy", "Warning", "Critical", "Expired", "ChainInvalid", "Unreachable"],
-          "x-ms-summary": "Status"
+          "enum": ["EXPIRED", "CRITICAL", "WARNING", "INFO", "OK", "ERROR"],
+          "x-ms-summary": "Status",
+          "description": "Tiers from THRESHOLDS: EXPIRED (days_left < 0), CRITICAL (< 7), WARNING (< 30), INFO (< 60), OK (60+), ERROR (no certificate retrieved)."
+        },
+        "days_left": {
+          "type": "integer",
+          "x-ms-summary": "Days left",
+          "description": "Whole days to expiry; negative when expired. NULL when status is ERROR. Computed by the tool, not the agent."
+        },
+        "expiry": {
+          "type": "string",
+          "x-ms-summary": "Expires",
+          "description": "Date as YYYY-MM-DD (a string, not a timestamp). NULL when status is ERROR."
+        },
+        "message": {
+          "type": "string",
+          "x-ms-summary": "Message",
+          "description": "Preformatted human-readable summary line."
         }
       }
     }

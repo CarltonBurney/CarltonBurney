@@ -33,7 +33,7 @@ Each answers a different kind of question, and they fail differently:
 | Source | Answers | Freshness | Fails by |
 |---|---|---|---|
 | SharePoint KB | "What is the procedure for…" | As stale as the library | Citing a superseded SOP |
-| SSL Monitor | "Is this certificate valid right now" | Live | Being unreachable |
+| SSL Monitor | "When does this certificate expire" | Live | Collapsing every failure into `ERROR` |
 | Tenant Health | "Is the service broken right now" | Live | Lagging Microsoft's own posting |
 
 The instruction that resolves conflicts between them is in `agent.mcs.yaml`:
@@ -60,7 +60,7 @@ So the thresholds are hard-coded:
 | Unsolicited MFA prompts | Sev0 (security) | `signin-troubleshooting` |
 | Certificate expired | Sev1 | `ssl-certificate-check` |
 | Certificate ≤ 7 days | Sev2 | `ssl-certificate-check` |
-| Certificate chain invalid | Sev2 | `ssl-certificate-check` |
+| Certificate lookup returns `ERROR` | Sev2 | `ssl-certificate-check` |
 | Health monitor unreachable | Sev2 | `tenant-health-check` |
 | KB has no coverage | Sev3 | `conversational-boosting` |
 | Documented steps didn't work | Sev3 | `conversational-boosting`, `signin-troubleshooting` |

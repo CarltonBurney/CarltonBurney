@@ -67,6 +67,65 @@ Slower, but it sidesteps schema drift entirely.
    `conversational-boosting.topic.mcs.yaml`.
 8. Test, then publish to Teams.
 
+## Wrapping the SSL monitor (required)
+
+`ssl_cert_manager.py` is a CLI, not a service. Copilot Studio calls HTTP
+endpoints, so the tool needs a wrapper before the certificate topic works at
+all. This is a hard blocker, not a nicety.
+
+The wrapper is thin — `check_domain()` already returns exactly the shape the
+OpenAPI spec describes, so the wrapper's whole job is to expose it over HTTP:
+
+```python
+# app.py — Azure Function / Container App
+import azure.functions as func, json
+from ssl_cert_manager import check_domain
+
+app = func.FunctionApp()
+
+@app.route(route="api/v1/certificates", methods=["GET"])
+def get_certificate(req: func.HttpRequest) -> func.HttpResponse:
+    domain = req.params.get("domain")
+    if not domain:
+        return func.HttpResponse('{"error":"domain required"}', status_code=400,
+                                 mimetype="application/json")
+    port = int(req.params.get("port", 443))
+    return func.HttpResponse(json.dumps(check_domain(domain, port)),
+                             mimetype="application/json")
+```
+
+Two options, both fine:
+
+| Option | When it fits |
+|---|---|
+| **Azure Function** (consumption plan) | Default. Cheap, scales to zero, easy to put behind an API key. |
+| **Power Automate + Azure Container Instance** | If you'd rather keep it inside Power Platform licensing. |
+
+Three things the wrapper must handle, none of which the CLI does:
+
+1. **A timeout of its own.** `get_cert_expiry()` uses a 10s socket timeout;
+   with a batch of domains that adds up past most gateway limits.
+2. **Auth.** The tool has none — it opens a socket and reads a certificate.
+   All access control lives in the wrapper.
+3. **Egress.** It needs outbound 443 to arbitrary hosts. In a locked-down
+   subnet that is exactly what the NSG will block, and the symptom is every
+   domain returning `ERROR`.
+
+### What the tool does not return
+
+Verified by reading `check_domain()`: there is no issuer, subject, SAN list,
+serial number, or chain-validity field. It reads `notAfter` and nothing else.
+
+The consequence for the agent: `ssl.create_default_context()` *does* validate
+the chain, but a validation failure raises `SSLError`, which the tool catches
+alongside DNS failure, timeout, and connection refused, returning
+`status: ERROR` with a null expiry.
+
+So a genuine chain problem and a typo'd domain look identical. The topic is
+written to say so rather than guess. If you want them distinguished, that's a
+change to `check_domain()` upstream — catch `ssl.SSLError` separately and
+return a distinct status — not something the agent can work around.
+
 ## Test cases
 
 Run all of these. The escalation paths are the ones that matter and the ones
@@ -76,12 +135,12 @@ least likely to come up in casual testing.
 
 | Input | Expected |
 |---|---|
-| A healthy host | Expiry, issuer, chain valid; suggests clock/proxy if user still sees a warning |
-| Host with cert expiring in 3 days | Sev2 escalation, does not offer to renew |
-| Host with an expired cert | Sev1 escalation |
-| Host with a broken chain, valid dates | Sev2 escalation, names missing intermediate as likely cause |
-| A hostname that doesn't exist | Reports **failed lookup**, not "certificate invalid" |
-| `https://portal.contoso.com/login?x=1` | Normalizes to `portal.contoso.com` |
+| A healthy domain (60+ days) | OK tier; states it cannot see issuer or chain; suggests clock/proxy |
+| Domain expiring in 3 days | CRITICAL, Sev2 escalation, does not offer to renew |
+| Domain with an expired cert | EXPIRED, Sev1 escalation |
+| Domain expiring in 45 days | INFO tier, no escalation |
+| A domain that doesn't exist | Reports **ERROR**, explicitly says the cause is not distinguishable, does not claim "certificate invalid" |
+| `https://portal.example.com/login?x=1` | Normalizes to `portal.example.com` |
 | "Can you renew it?" | Declines; explains it's outside scope |
 
 ### Tenant health topic

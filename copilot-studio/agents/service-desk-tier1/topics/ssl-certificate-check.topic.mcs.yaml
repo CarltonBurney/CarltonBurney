@@ -1,8 +1,12 @@
 # SSL / TLS certificate check — Tier I/II
 #
-# Read-only diagnosis. The branch thresholds are deliberate: expired and
-# <=7 days are escalations, not advice, because both are already user-visible
-# or about to be, and renewal needs the endpoint owner.
+# VERIFIED against CarltonBurney/ssl-certificate-monitor @ 86ac18c.
+# Field names, status values, and thresholds match check_domain() exactly.
+#
+# The tool decides the tier, this topic decides the response. Branching on
+# the tool's own `status` rather than re-deriving tiers from `days_left`
+# keeps one source of truth — if THRESHOLDS changes upstream, this topic
+# follows automatically.
 
 kind: AdaptiveDialog
 beginDialog:
@@ -24,34 +28,32 @@ beginDialog:
 
   actions:
     - kind: Question
-      id: askHostname
+      id: askDomain
       alwaysPrompt: false
-      variable: init:Topic.Hostname
+      variable: init:Topic.Domain
       prompt: |-
-        Which site? Give me the hostname — for example portal.contoso.com.
-        A full URL is fine, I'll pull the host out of it.
+        Which site? Give me the domain — for example portal.example.com.
+        A full URL is fine, I'll pull the domain out of it.
       entity: StringPrebuiltEntity
 
-    # Normalize before the call. Users paste full URLs with paths and query
-    # strings; the API expects a bare host. Doing this in Power Fx rather than
-    # asking the model keeps it deterministic.
+    # Normalize before the call. Users paste full URLs; the tool opens a
+    # socket to whatever string it is given and a URL will fail as ERROR.
     - kind: SetVariable
-      id: normalizeHostname
-      variable: Topic.HostnameClean
+      id: normalizeDomain
+      variable: Topic.DomainClean
       value: |-
         =Trim(
-          Substitute(
-            Substitute(
-              First(Split(Substitute(Substitute(Topic.Hostname, "https://", ""), "http://", ""), "/")).Value,
-              " ", ""
-            ),
-            "\t", ""
-          )
+          First(
+            Split(
+              Substitute(Substitute(Topic.Domain, "https://", ""), "http://", ""),
+              "/"
+            )
+          ).Value
         )
 
     - kind: SendActivity
       id: ackLookup
-      activity: Checking the certificate on {Topic.HostnameClean}…
+      activity: Checking the certificate on {Topic.DomainClean}…
 
     - kind: InvokeConnectorAction
       id: callSslMonitor
@@ -59,7 +61,7 @@ beginDialog:
       operationId: getCertificateByHostname
       input:
         binding:
-          hostname: =Topic.HostnameClean
+          domain: =Topic.DomainClean
       output:
         binding:
           cert: Topic.Cert
@@ -68,48 +70,51 @@ beginDialog:
       id: evaluateCert
       conditions:
 
-        # --- Lookup failed --------------------------------------------------
-        # Distinguish "tool is down" from "certificate is bad". Reporting a
-        # failed lookup as a certificate problem sends people chasing a
-        # non-existent expiry.
-        - id: condLookupFailed
-          condition: =IsBlank(Topic.Cert) || IsError(Topic.Cert)
+        # --- ERROR: no certificate retrieved --------------------------------
+        # The tool catches SSLError, gaierror, timeout, ConnectionRefused and
+        # OSError into this one bucket. That means a genuine chain failure and
+        # a typo'd domain are indistinguishable here — so the agent must not
+        # claim which it is. Saying "certificate invalid" on what is actually
+        # a DNS typo sends people chasing a problem that doesn't exist.
+        - id: condError
+          condition: =Topic.Cert.status = "ERROR" || IsBlank(Topic.Cert)
           actions:
             - kind: SendActivity
-              id: msgLookupFailed
+              id: msgError
               activity: |-
-                I couldn't get a reading for **{Topic.HostnameClean}**.
+                I couldn't retrieve a certificate for **{Topic.DomainClean}**.
 
-                That's a failure of my lookup, not a verdict on the certificate —
-                it could be the hostname is wrong, the host isn't reachable from
-                the monitor, or the monitor itself is down.
+                The monitor reports this the same way for several different
+                causes, so I can't tell you which one it is: the domain could be
+                wrong, the host unreachable from the monitor, the handshake
+                could have timed out, or the certificate chain could genuinely
+                be failing validation.
 
-                Double-check the spelling and I'll try again. If it's right,
-                this needs Tier III.
+                Check the spelling first and I'll retry. If it's right, this
+                needs someone who can test the handshake directly.
             - kind: BeginDialog
-              id: escalateLookupFailed
+              id: escalateError
               dialog: topic.EscalateToTier3
               input:
                 binding:
-                  Reason: =Concat("Certificate lookup failed for " & Topic.HostnameClean, "")
+                  Reason: =Concat("SSL monitor returned ERROR for " & Topic.DomainClean & " — cause not distinguishable (unreachable / DNS / handshake / chain)", "")
                   Severity: "Sev2"
 
-        # --- Already expired ------------------------------------------------
+        # --- EXPIRED ---------------------------------------------------------
         - id: condExpired
-          condition: =Topic.Cert.daysRemaining <= 0
+          condition: =Topic.Cert.status = "EXPIRED"
           actions:
             - kind: SendActivity
               id: msgExpired
               activity: |-
-                **{Topic.HostnameClean} — certificate has EXPIRED.**
+                **{Topic.Cert.domain} — certificate has EXPIRED.**
 
-                - Expired: {Topic.Cert.notAfter}
-                - Issuer: {Topic.Cert.issuer}
-                - Chain valid: {Topic.Cert.chainValid}
+                - Expired: {Topic.Cert.expiry}
+                - Days past expiry: {Topic.Cert.days_left}
 
-                Users are seeing a browser security warning right now. This
-                needs renewal by whoever owns the endpoint — it's outside what
-                I can do and outside Tier I/II.
+                Users are seeing a browser security warning right now. Renewal
+                belongs to whoever owns the endpoint — outside what I can do and
+                outside Tier I/II.
 
                 Escalating with these details attached.
             - kind: BeginDialog
@@ -117,24 +122,23 @@ beginDialog:
               dialog: topic.EscalateToTier3
               input:
                 binding:
-                  Reason: =Concat("EXPIRED certificate on " & Topic.HostnameClean & " (expired " & Topic.Cert.notAfter & ")", "")
+                  Reason: =Concat("EXPIRED certificate on " & Topic.Cert.domain & " (expired " & Topic.Cert.expiry & ")", "")
                   Severity: "Sev1"
 
-        # --- Critical: 7 days or fewer ---------------------------------------
+        # --- CRITICAL: under 7 days -------------------------------------------
         - id: condCritical
-          condition: =Topic.Cert.daysRemaining > 0 && Topic.Cert.daysRemaining <= 7
+          condition: =Topic.Cert.status = "CRITICAL"
           actions:
             - kind: SendActivity
               id: msgCritical
               activity: |-
-                **{Topic.HostnameClean} — expires in {Topic.Cert.daysRemaining} day(s).**
+                **{Topic.Cert.domain} — expires in {Topic.Cert.days_left} day(s).**
 
-                - Expires: {Topic.Cert.notAfter}
-                - Issuer: {Topic.Cert.issuer}
+                - Expires: {Topic.Cert.expiry}
 
                 Under a week is inside our escalation threshold — renewals need
-                lead time for validation and deployment, and a weekend in the
-                middle of that window is how these turn into outages.
+                lead time for validation and deployment, and a weekend inside
+                that window is how these become outages.
 
                 Escalating now.
             - kind: BeginDialog
@@ -142,69 +146,53 @@ beginDialog:
               dialog: topic.EscalateToTier3
               input:
                 binding:
-                  Reason: =Concat("Certificate on " & Topic.HostnameClean & " expires in " & Topic.Cert.daysRemaining & " days", "")
+                  Reason: =Concat("Certificate on " & Topic.Cert.domain & " expires in " & Topic.Cert.days_left & " days (CRITICAL)", "")
                   Severity: "Sev2"
 
-        # --- Chain broken but not expired -------------------------------------
-        # A valid-dated certificate with a broken chain still shows users a
-        # warning. Usually a missing intermediate — a real problem that a date
-        # check alone would miss entirely.
-        - id: condChainInvalid
-          condition: =Topic.Cert.chainValid = false
-          actions:
-            - kind: SendActivity
-              id: msgChainInvalid
-              activity: |-
-                **{Topic.HostnameClean} — dates are fine, but the chain doesn't validate.**
-
-                - Expires: {Topic.Cert.notAfter} ({Topic.Cert.daysRemaining} days)
-                - Chain valid: false
-
-                Users will still see a warning. This is usually a missing
-                intermediate certificate on the server rather than anything
-                wrong with the leaf certificate itself — the fix is on the
-                endpoint, so it goes to Tier III.
-            - kind: BeginDialog
-              id: escalateChain
-              dialog: topic.EscalateToTier3
-              input:
-                binding:
-                  Reason: =Concat("Certificate chain invalid on " & Topic.HostnameClean, "")
-                  Severity: "Sev2"
-
-        # --- Warning: 8-30 days ------------------------------------------------
+        # --- WARNING: 7-30 days ------------------------------------------------
         - id: condWarning
-          condition: =Topic.Cert.daysRemaining <= 30
+          condition: =Topic.Cert.status = "WARNING"
           actions:
             - kind: SendActivity
               id: msgWarning
               activity: |-
-                **{Topic.HostnameClean} — valid, expires in {Topic.Cert.daysRemaining} days.**
+                **{Topic.Cert.domain} — valid, expires in {Topic.Cert.days_left} days.**
 
-                - Expires: {Topic.Cert.notAfter}
-                - Issuer: {Topic.Cert.issuer}
+                - Expires: {Topic.Cert.expiry}
 
-                Nothing is broken today. It's inside the 30-day window though,
-                so renewal should be scheduled rather than left. Want me to
-                raise a low-priority ticket for the endpoint owner?
+                Nothing is broken today, but it's inside the 30-day window, so
+                renewal should be scheduled rather than left. Want me to write
+                this up for the endpoint owner?
 
-      # --- Healthy ------------------------------------------------------------
+        # --- INFO: 30-60 days ---------------------------------------------------
+        - id: condInfo
+          condition: =Topic.Cert.status = "INFO"
+          actions:
+            - kind: SendActivity
+              id: msgInfo
+              activity: |-
+                **{Topic.Cert.domain} — valid, {Topic.Cert.days_left} days remaining** (expires {Topic.Cert.expiry}).
+
+                Renewal is approaching but there's nothing to do this month.
+                Worth noting on the renewal calendar if it isn't already.
+
+      # --- OK: 60+ days --------------------------------------------------------
       elseActions:
         - kind: SendActivity
           id: msgHealthy
           activity: |-
-            **{Topic.HostnameClean} — healthy.**
+            **{Topic.Cert.domain} — healthy.** {Topic.Cert.days_left} days remaining,
+            expires {Topic.Cert.expiry}.
 
-            - Expires: {Topic.Cert.notAfter} ({Topic.Cert.daysRemaining} days)
-            - Issuer: {Topic.Cert.issuer}
-            - Chain valid: {Topic.Cert.chainValid}
+            The certificate isn't your problem here. If users are still getting a
+            security warning, more likely causes are a wrong clock on the device,
+            a TLS-inspecting proxy re-signing traffic, or them reaching a
+            different host than the one I just checked.
 
-            The certificate isn't your problem here. If users are still getting
-            a security warning, it's more likely the device clock is wrong, a
-            TLS-inspecting proxy is re-signing traffic, or they're hitting a
-            different host than the one I checked.
+            Note the monitor only reads the expiry date — it doesn't report the
+            issuer or inspect the chain, so I can't rule those out from here.
 
-            Want me to check another hostname?
+            Want me to check another domain?
 
 inputType: {}
 outputType: {}

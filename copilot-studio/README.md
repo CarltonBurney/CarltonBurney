@@ -10,9 +10,10 @@ Microsoft 365 tenant health monitor.
 |---|---|
 | Agent definition, topics, knowledge config | Authored here, **not yet applied to an environment** |
 | SharePoint KB URL | **Placeholder** (`contoso.sharepoint.com`) — must be replaced |
-| SSL Certificate Monitor API contract | **Proposed, unverified** — written from the tool's name, not its source |
+| SSL Certificate Monitor API contract | **Verified** against `ssl-certificate-monitor` @ `86ac18c` — but the tool is a CLI and needs an HTTP wrapper |
 | Tenant Health Monitor API contract | **Proposed, unverified** — or substitute Microsoft Graph |
 | YAML schema | Parses as valid YAML; **node schema not validated against a live tenant** |
+| Branch push | **Pushed** to `claude/paios-original-onedrive-sb38uy` |
 
 Nothing here has run against a Copilot Studio environment. Treat it as a
 reviewed starting point, not a tested build.
@@ -83,9 +84,11 @@ Two routes, both in `docs/deployment.md`:
 ## Before you deploy — the four blockers
 
 1. Replace the SharePoint URL in `knowledge/sharepoint-it-kb.mcs.yaml`.
-2. Reconcile both OpenAPI specs against the real APIs, or swap the tenant
-   monitor for Microsoft Graph.
-3. Create the two connection references named in the tool files.
-4. Work through the test cases in `docs/deployment.md`, especially the
+2. **Wrap `ssl_cert_manager.py` in an HTTP endpoint** — it is a CLI, and
+   Copilot Studio cannot call it directly. See `docs/deployment.md`.
+3. Reconcile the tenant monitor spec against your real API, or swap it for
+   Microsoft Graph.
+4. Create the two connection references named in the tool files.
+5. Work through the test cases in `docs/deployment.md`, especially the
    escalation paths — those are the ones that matter and the ones least
    likely to be exercised by casual testing.

@@ -1,71 +1,70 @@
 # SSL Certificate Monitor — REST tool
 #
-# CONTRACT NOT VERIFIED. This is a proposed contract, written against the
-# name of the tool, not read from its source. Reconcile every path, parameter,
-# and response field with the real service before deploying.
+# VERIFIED against CarltonBurney/ssl-certificate-monitor @ 86ac18c.
+#
+# DEPLOYMENT GAP: the upstream tool is a Python CLI (ssl_cert_manager.py),
+# not an HTTP service. It must be wrapped before Copilot Studio can call it.
+# See docs/deployment.md for the two wrapper options.
 
 kind: RestTool
 id: tool_sslCertificateMonitor
 displayName: SSL Certificate Monitor
 description: >-
-  Returns live TLS certificate status for a hostname: issuer, expiry date,
-  days remaining, and chain validity. Use whenever a user reports a
-  certificate warning, an untrusted-site error, a browser security block, or
-  asks when a certificate expires. Read-only — it cannot renew or install
-  certificates.
+  Returns live TLS certificate expiry for a domain, with a status tier from
+  EXPIRED through OK. Use whenever a user reports a certificate warning, an
+  untrusted-site error, a browser security block, or asks when a certificate
+  expires. Read-only — it cannot renew or install certificates.
 
 openApiSpec: ../../connectors/ssl-certificate-monitor/apiDefinition.swagger.json
 
 connection:
-  # Maker-supplied connection with a read-only API key. The monitor exposes
-  # infrastructure state, not per-user data, so end-user auth buys nothing
-  # here and would fail for anyone without their own key.
   kind: MakerProvidedConnection
   connectionReference: cr_sslCertificateMonitor_readonly
 
 operations:
   - operationId: getCertificateByHostname
     enabled: true
-    # No confirmation prompt: read-only lookup, no side effects, and a
-    # confirmation step on every check makes the agent tedious for its
-    # single most common task.
+    # Read-only lookup, no side effects. A confirmation prompt on the agent's
+    # single most common task makes it tedious for no safety gain.
     requiresConfirmation: false
     inputs:
-      - name: hostname
+      - name: domain
         description: >-
-          Fully qualified domain name to check, without scheme or path.
-          Example: portal.contoso.com. If the user pastes a full URL, extract
-          the host before calling.
+          Domain to check, without scheme or path. Example: portal.example.com.
+          If the user pastes a full URL, extract the domain first — the tool
+          opens a socket to whatever string it receives, and a URL fails as ERROR.
         required: true
       - name: port
         description: TLS port. Defaults to 443. Only set when the user names a non-standard port.
         required: false
 
-  - operationId: listExpiringCertificates
+  - operationId: checkDomainBatch
     enabled: true
     requiresConfirmation: false
     inputs:
-      - name: withinDays
+      - name: domains
         description: >-
-          Expiry horizon in days. Default 30. Use 7 when the user asks what is
-          urgent, 90 for planning questions.
-        required: false
+          List of domains. Use for "which certificates expire soon" — the tool
+          has no server-side expiry filter, so retrieve the set and filter the
+          returned rows by status.
+        required: true
 
-# Renewal and installation are deliberately absent. A Tier I/II agent that can
-# renew a production certificate can also renew the wrong one, and a bad
-# rotation on a public endpoint is a visible outage. Renewal stays with the
-# team that owns the endpoint.
+# Renewal and installation are deliberately absent, and the upstream tool has
+# no such capability to expose anyway — it reads certificates, it does not
+# manage them. Renewal stays with the team that owns the endpoint.
 
 responseHandling:
-  # daysRemaining drives the escalation threshold in the certificate topic.
-  # If the real API returns only notAfter, compute the delta in the topic
-  # rather than asking the model to do date arithmetic — it will get it wrong
-  # across month and year boundaries.
+  # These five are the complete return shape of check_domain(). There is no
+  # issuer, subject, SAN list, or chain-validity field — do not reference any
+  # of those in topics or the agent will render them blank.
   surfaceFields:
-    - hostname
-    - subject
-    - issuer
-    - notAfter
-    - daysRemaining
-    - chainValid
+    - domain
     - status
+    - days_left
+    - expiry
+    - message
+
+  # Known limitation worth stating plainly: the tool collapses SSLError,
+  # DNS failure, timeout, connection refused, and OSError into status ERROR
+  # with a null expiry. A genuine chain validation failure is therefore
+  # indistinguishable from a typo'd domain. The topic must not guess which.
